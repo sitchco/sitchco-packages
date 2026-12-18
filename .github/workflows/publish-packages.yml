@@ -24,22 +24,43 @@ jobs:
 
       - uses: pnpm/action-setup@v4
 
+      # Publishing authenticates by npm trusted publishing (OIDC), not a stored
+      # token: each package on npmjs.com trusts this repo and this workflow's
+      # filename, so renaming this file breaks publishing. That needs npm >= 11.5.1,
+      # newer than Node 22 bundles; pnpm 10 hands the upload to this npm.
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@11
+
       # Deliberately has no `if:` guard, unlike the publish step below.
       # test-release-cycle.yml exercises this workflow with a *prerelease*, which
       # skips publishing — so without a step that actually touches the registry,
       # that weekly run goes green while proving nothing about the credential.
-      # An expired NPM_TOKEN sat unnoticed for six days that way. Keep this
-      # unconditional: it is the only thing making the canary mean anything.
+      # Keep this unconditional: it is the only thing making the canary mean anything.
+      # It performs the same token exchange `npm publish` does, for every public
+      # package, so a package missing its trust config fails here, not mid-release.
       - name: Verify npm credential
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if ! npm_user=$(npm whoami 2>&1); then
-            echo "::error::NPM_TOKEN cannot authenticate to the registry - expired, revoked, or unset. Publishing would fail with '404 Not Found - PUT'. Mint a new token, then: gh secret set NPM_TOKEN"
-            echo "$npm_user"
+          id_token=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" | jq -r '.value // empty')
+          if [ -z "$id_token" ]; then
+            echo "::error::Could not get a GitHub OIDC token. The job needs 'permissions: id-token: write'."
             exit 1
           fi
-          echo "Authenticated to npm as $npm_user"
+          failed=0
+          for manifest in packages/*/*/package.json; do
+            pkg=$(jq -r 'select(.private != true) | .name' "$manifest")
+            [ -n "$pkg" ] || continue
+            status=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $id_token" \
+              "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${pkg/\//%2f}")
+            if [[ $status == 2* ]]; then
+              echo "$pkg: npm accepts this workflow as a trusted publisher"
+            else
+              echo "::error::$pkg: npm refused the trusted-publishing exchange (HTTP $status). Publishing it would fail with '404 Not Found - PUT'. Check: npm trust list $pkg"
+              failed=1
+            fi
+          done
+          exit $failed
 
       - name: Install dependencies
         run: pnpm install
@@ -50,6 +71,5 @@ jobs:
       - name: Publish version changes
         if: github.event.release.prerelease != true
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
         run: pnpm changeset publish

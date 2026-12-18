@@ -144,7 +144,7 @@ done
 ```
 
 Do not skip this. Publishing happens asynchronously in GitHub Actions and can fail
-*after* the tag and release already exist — expired `NPM_TOKEN`, a pnpm setup
+*after* the tag and release already exist — a missing trusted-publisher config, a pnpm setup
 conflict, a build error. A green `pnpm run release` says only that the release was
 created, so treating it as the end of the process reports success for a release that
 never shipped.
@@ -173,8 +173,10 @@ Two failure signatures worth recognizing:
   Remove the input; let `packageManager` be the single source of truth.
 - `npm error 404 Not Found - PUT` on a package that already exists — this is an
   auth failure, not a missing package. npm returns 404 instead of 403 so it does not
-  leak package existence. Check whether `NPM_TOKEN` has expired (`gh secret list`
-  shows when it was last set; granular npm tokens cap at 90 days).
+  leak package existence. Publishing uses npm trusted publishing, so check that
+  `npm trust list <package>` shows this repo and `publish-packages.yml`. A new
+  package needs one manual first publish, then `npm trust github <package> --file
+  publish-packages.yml --repo sitchco/sitchco-packages --allow-publish`.
 
 ## Bump Type Guidelines
 
